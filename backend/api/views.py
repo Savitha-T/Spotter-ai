@@ -122,6 +122,11 @@ def _read_request(data):
     return origin.strip(), destination.strip(), departure.astimezone(timezone.utc), load_weight, interval
 
 
+class HealthCheckView(APIView):
+    def get(self, request):
+        return Response({"status": "ok"})
+
+
 class PlanRouteView(APIView):
     def post(self, request):
         try:

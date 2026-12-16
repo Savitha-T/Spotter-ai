@@ -13,6 +13,7 @@ from rest_framework.test import APIRequestFactory
 from api.risk import recommend_route, risk_for_weather, summarize_route
 from api.routing import _geocode_cache_key, geocode, route_geometry
 from api.views import (
+    HealthCheckView,
     PlanRouteView,
     cumulative_distances,
     estimate_arrival,
@@ -493,6 +494,14 @@ class RouteApiTests(SimpleTestCase):
             response = PlanRouteView.as_view()(request)
         self.assertEqual(response.status_code, 502)
         self.assertIn("invalid route coordinates", response.data["error"])
+
+    def test_health_check_endpoint_returns_ok(self):
+        response = self.client.get("/api/health/", HTTP_HOST="localhost")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+        root_response = self.client.get("/", HTTP_HOST="localhost")
+        self.assertEqual(root_response.status_code, 200)
+        self.assertEqual(root_response.json(), {"status": "ok"})
 
 
 class RoutingCacheTests(SimpleTestCase):

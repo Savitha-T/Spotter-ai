@@ -12,7 +12,7 @@ import "leaflet.heat";
 import type { Checkpoint, CheckpointForecast, RouteOption, RouteResponse, RiskLevel } from "./types";
 import { forecastAtOffset, formatForecastTime, loadWarnings } from "./weather";
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 const routeColors = ["#2563eb", "#7c3aed", "#059669"];
 const riskColors: Record<Exclude<RiskLevel, null>, string> = {
   Low: "#22c55e",

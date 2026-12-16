@@ -37,3 +37,6 @@ Thumbs.db
 
 # TypeScript build cache
 *.tsbuildinfo
+
+# Collected Django static files
+staticfiles/
