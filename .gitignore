@@ -1,0 +1,39 @@
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+db.sqlite3
+.env
+
+# Python virtual environment
+venv/
+backend/venv/
+backend/.venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Frontend dependencies and build
+node_modules/
+dist/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Local databases
+db.sqlite3
+
+# IDE and OS files
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Azure planning metadata
+.azure/
+
+# TypeScript build cache
+*.tsbuildinfo
