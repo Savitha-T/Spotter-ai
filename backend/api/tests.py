@@ -20,7 +20,7 @@ from api.views import (
     haversine_miles,
     sample_route,
 )
-from api.weather import checkpoint_forecast, fetch_weather_series, parse_hourly_weather
+from api.weather import checkpoint_forecast, fetch_weather_series, parse_hourly_weather, parse_met_no_weather
 
 
 class CheckpointTests(SimpleTestCase):
@@ -188,6 +188,91 @@ class WeatherParsingTests(SimpleTestCase):
         self.assertIsNone(forecast[0]["weather"])
         self.assertEqual(forecast[0]["risk"], "Unavailable")
         self.assertIsNone(forecast[0]["riskScore"])
+
+    def test_met_no_parser_converts_units_and_skips_incomplete_entries(self):
+        parsed = parse_met_no_weather({
+            "properties": {
+                "timeseries": [
+                    {
+                        "time": "2026-12-17T12:00:00Z",
+                        "data": {
+                            "instant": {"details": {"air_temperature": 0.0, "wind_speed": 10.0}},
+                            "next_1_hours": {
+                                "summary": {"symbol_code": "heavyrain"},
+                                "details": {"precipitation_amount": 25.4},
+                            },
+                        },
+                    },
+                    {
+                        "time": "2026-12-17T13:00:00Z",
+                        "data": {
+                            "instant": {"details": {"air_temperature": -5.0, "wind_speed": 5.0}},
+                            "next_1_hours": {
+                                "summary": {"symbol_code": "heavysnow"},
+                                "details": {"precipitation_amount": 2.54},
+                            },
+                        },
+                    },
+                    {
+                        "time": "2026-12-17T14:00:00Z",
+                        "data": {
+                            "instant": {"details": {"air_temperature": 10.0, "wind_speed": 2.0}},
+                        },
+                    },
+                ],
+            },
+        })
+        self.assertAlmostEqual(parsed["2026-12-17T12:00:00Z"]["temperature"], 32.0)
+        self.assertAlmostEqual(parsed["2026-12-17T12:00:00Z"]["rain"], 1.0)
+        self.assertEqual(parsed["2026-12-17T12:00:00Z"]["snow"], 0.0)
+        self.assertAlmostEqual(parsed["2026-12-17T12:00:00Z"]["wind"], 22.36936, places=4)
+        self.assertEqual(parsed["2026-12-17T13:00:00Z"]["rain"], 0.0)
+        self.assertAlmostEqual(parsed["2026-12-17T13:00:00Z"]["snow"], 1.0)
+        self.assertNotIn("2026-12-17T14:00:00Z", parsed)
+
+    def test_fetch_falls_back_to_met_no_when_open_meteo_fails(self):
+        cache.clear()
+        rate_limited = type("Response", (), {
+            "raise_for_status": lambda self: (_ for _ in ()).throw(requests.HTTPError("429 Too Many Requests")),
+        })()
+        met_ok = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {
+                "properties": {
+                    "timeseries": [
+                        {
+                            "time": "2026-12-17T12:00:00Z",
+                            "data": {
+                                "instant": {"details": {"air_temperature": 5.0, "wind_speed": 4.4704}},
+                                "next_1_hours": {
+                                    "summary": {"symbol_code": "cloudy"},
+                                    "details": {"precipitation_amount": 0.0},
+                                },
+                            },
+                        },
+                    ],
+                },
+            },
+        })()
+        arrival = datetime(2026, 12, 17, 12, 15, tzinfo=timezone.utc)
+        with patch("api.weather.requests.get", side_effect=[rate_limited, met_ok]):
+            series = fetch_weather_series([(-87.6, 41.8, arrival)])
+        key = (round(-87.6, 4), round(41.8, 4), arrival.isoformat())
+        forecast = checkpoint_forecast(series[key], arrival, 30000)
+        self.assertIsNotNone(forecast[0]["weather"])
+        self.assertAlmostEqual(forecast[0]["weather"]["wind"], 10.0, places=4)
+        self.assertEqual(forecast[0]["risk"], "Low")
+
+    def test_fetch_returns_empty_when_both_weather_providers_fail(self):
+        cache.clear()
+        fail_resp = type("Response", (), {
+            "raise_for_status": lambda self: (_ for _ in ()).throw(requests.HTTPError("503 Service Unavailable")),
+        })()
+        arrival = datetime(2026, 12, 17, 12, 15, tzinfo=timezone.utc)
+        with patch("api.weather.requests.get", side_effect=[fail_resp, fail_resp]):
+            series = fetch_weather_series([(-87.6, 41.8, arrival)])
+        key = (round(-87.6, 4), round(41.8, 4), arrival.isoformat())
+        self.assertEqual(series[key], {})
 
 
 class RiskBoundaryTests(SimpleTestCase):

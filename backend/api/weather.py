@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import math
 import os
@@ -11,6 +12,8 @@ from .risk import risk_for_weather, risk_score
 
 logger = logging.getLogger(__name__)
 OPEN_METEO_URL = os.getenv("OPEN_METEO_URL", "https://api.open-meteo.com/v1/forecast")
+MET_NO_URL = os.getenv("MET_NO_URL", "https://api.met.no/weatherapi/locationforecast/2.0/compact")
+WEATHER_USER_AGENT = "SpotterWeatherRouting/1.0 (route planning application)"
 WEATHER_FIELDS = ("temperature_2m", "rain", "snowfall", "wind_speed_10m")
 FORECAST_HOURS = 48
 BATCH_SIZE = 20
@@ -74,6 +77,97 @@ def _record_key(longitude, latitude, date):
     return f"open-meteo:{longitude:.4f}:{latitude:.4f}:{date.isoformat()}"
 
 
+def _met_no_key(longitude, latitude):
+    return f"met-no:{longitude:.4f}:{latitude:.4f}"
+
+
+def parse_met_no_weather(payload):
+    """Parse MET Norway locationforecast timeseries into exact-UTC hourly weather."""
+    properties = payload.get("properties") or {}
+    timeseries = properties.get("timeseries") or []
+    data = {}
+    for entry in timeseries:
+        raw_time = entry.get("time")
+        try:
+            timestamp = datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            timestamp = timestamp.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+            key = timestamp.isoformat().replace("+00:00", "Z")
+        except (AttributeError, TypeError, ValueError):
+            logger.warning("MET Norway returned an invalid hourly timestamp: %r", raw_time)
+            continue
+
+        entry_data = entry.get("data") or {}
+        details = (entry_data.get("instant") or {}).get("details") or {}
+        temp_c = details.get("air_temperature")
+        wind_ms = details.get("wind_speed")
+
+        next_1 = entry_data.get("next_1_hours")
+        next_6 = entry_data.get("next_6_hours")
+        period = next_1 or next_6
+        if not period:
+            continue
+        precip_raw = (period.get("details") or {}).get("precipitation_amount")
+        symbol = ((period.get("summary") or {}).get("symbol_code") or "").casefold()
+
+        try:
+            if temp_c is None or wind_ms is None or precip_raw is None:
+                continue
+            temperature = float(temp_c) * 9.0 / 5.0 + 32.0
+            wind = float(wind_ms) * 3.6 / 1.609344
+            precip_mm = float(precip_raw) / (1.0 if next_1 else 6.0)
+        except (TypeError, ValueError):
+            continue
+
+        if "snow" in symbol:
+            rain = 0.0
+            snow = precip_mm / 2.54
+        elif "sleet" in symbol:
+            rain = (precip_mm / 25.4) * 0.5
+            snow = (precip_mm / 2.54) * 0.5
+        else:
+            rain = precip_mm / 25.4
+            snow = 0.0
+
+        values = {"temperature": temperature, "rain": rain, "snow": snow, "wind": wind}
+        if all(math.isfinite(value) for value in values.values()):
+            data[key] = values
+    return data
+
+
+def _fetch_met_no_location(record):
+    longitude, latitude = record
+    cache_key = _met_no_key(longitude, latitude)
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return record, cached
+    response = requests.get(
+        MET_NO_URL,
+        params={"lat": f"{latitude:.4f}", "lon": f"{longitude:.4f}"},
+        headers={"User-Agent": WEATHER_USER_AGENT},
+        timeout=(4, 15),
+    )
+    response.raise_for_status()
+    series = parse_met_no_weather(response.json())
+    if series:
+        cache.set(cache_key, series, 900)
+    return record, series
+
+
+def _fetch_met_no_fallback(records, date):
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [executor.submit(_fetch_met_no_location, record) for record in records]
+        for record, future in zip(records, futures):
+            longitude, latitude = record
+            try:
+                _, series = future.result()
+            except (requests.RequestException, ValueError) as exc:
+                logger.warning("MET Norway fallback failed for (%.4f, %.4f): %s", longitude, latitude, exc)
+                series = {}
+            cache.set(_record_key(longitude, latitude, date), series, 900 if series else 300)
+
+
 def _fetch_weather_batch(records, date):
     end_date = date + timedelta(days=2)
     params = {
@@ -126,9 +220,8 @@ def fetch_weather_series(locations):
             try:
                 _fetch_weather_batch(batch, day)
             except (requests.RequestException, ValueError) as exc:
-                logger.warning("Open-Meteo request failed for %s locations on %s: %s", len(batch), day, exc)
-                for longitude, latitude in batch:
-                    cache.set(_record_key(longitude, latitude, day), {}, 300)
+                logger.warning("Open-Meteo request failed for %s locations on %s: %s; trying MET Norway fallback", len(batch), day, exc)
+                _fetch_met_no_fallback(batch, day)
             for longitude, latitude in batch:
                 cache_key = _record_key(longitude, latitude, day)
                 series_by_key[(longitude, latitude, day)] = cache.get(cache_key, {})
