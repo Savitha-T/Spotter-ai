@@ -2,39 +2,47 @@
 
 A full-stack logistics and weather-intelligence application built with **React, TypeScript, Leaflet, Django, and Django REST Framework**.
 
-SPOTTER AI helps dispatchers and drivers choose safer routes by comparing three driving alternatives, sampling hourly weather forecasts along each route at checkpoint ETAs, enforcing truck load-weight wind restrictions, and recommending the safest complete route.
+SPOTTER AI helps dispatchers and drivers choose safer routes by comparing three driving alternatives, sampling hourly weather forecasts along each route at checkpoint ETAs, enforcing truck load-weight wind restrictions, persisting user trip history, and recommending the safest complete route behind an authenticated workspace.
 
 ---
 
 ## Key Features
 
-### 1. Three-Route Corridor Comparison
+### 1. Required Authentication & Easy-Access Navigation Rail
+- **Required Login Gate**: Users sign in or create an account (`POST /api/auth/login/`, `POST /api/auth/register/`) using Django REST Framework **Token Authentication** (`Authorization: Token <token>`).
+- **Left Navigation Rail**: Instant switching across four views while keeping the workspace responsive on desktop and mobile:
+  - **Planner**: Trip Parameters form, 3-route risk comparison, interactive map, and 1-click **Save trip to history**.
+  - **Saved**: User-scoped trip history (`SavedTrip`) with badge counter, **1-click Load & check weather**, and delete actions.
+  - **Risk Rules**: In-app reference table for Wind, Rainfall, Snowfall thresholds, Load-Weight overrides, and Recommendation priority.
+  - **Account**: Signed-in driver/dispatcher profile, stats, and **Sign out** (plus a topbar user chip).
+
+### 2. Three-Route Corridor Comparison
 - Geocodes origin and destination place names via **OpenStreetMap Nominatim** (with 1-hour response caching).
 - Generates three distinct driving route alternatives via **OSRM**, using perpendicular detour waypoints when direct routing returns fewer than three alternatives.
 - Compares travel duration, distance, Severe/High/No Travel exposure miles, distance-weighted average risk, and proportional risk-bar breakdowns across all three options.
 
-### 2. Distance-Based Checkpoint Sampling & ETA Projection
+### 3. Distance-Based Checkpoint Sampling & ETA Projection
 - Samples checkpoints along each route geometry at **10, 25, or 50-mile** intervals from origin through destination using Haversine distance calculations on GeoJSON `[longitude, latitude]` coordinates.
 - Estimates each checkpoint's arrival time proportionally along the route's total duration.
 
-### 3. 48-Hour Hourly Weather Forecast Sampling
+### 4. 48-Hour Hourly Weather Forecast Sampling (with Automatic Fallback)
 - Batches unique coordinate-day queries (up to 20 locations per request) to **Open-Meteo** and caches successful forecasts for 15 minutes.
-- Extracts hourly `temperature_2m`, `rain`, `snowfall`, and `wind_speed_10m` normalized to `°F`, `in/hr`, and `mph` in UTC.
-- Returns up to **49 hourly forecast points** (`+0h` to `+48h`) from each checkpoint's arrival hour when forecast data is available.
+- **Automatic MET Norway Fallback**: If Open-Meteo fails or returns HTTP `429` (rate limit exceeded), the backend automatically falls back to **MET Norway (`api.met.no`)** concurrently (`ThreadPoolExecutor`) so routes still receive real hourly forecasts.
+- Normalizes temperature (`°F`), rain (`in/hr`), snow (`in/hr`), and wind (`mph`) in UTC and returns up to **49 hourly forecast points** (`+0h` to `+48h`) per checkpoint.
 - Treats missing, `NaN`, infinite, or negative weather readings as `Unavailable` (never defaulting missing data to `Low` risk).
 
-### 4. Multi-Hazard & Load-Weight Risk Engine
+### 5. Multi-Hazard & Load-Weight Risk Engine
 - Evaluates **wind speed (mph)**, **rainfall (in/hr)**, and **snowfall (in/hr)** into five risk levels: `Low`, `Moderate`, `High`, `Severe`, and `No Travel`.
 - Applies the **highest risk** among simultaneous hazards and enforces stricter wind overrides based on truck **load weight (lb)**.
 
-### 5. Safety-First Route Recommendation
+### 6. Safety-First Route Recommendation
 - Excludes any route containing a `No Travel` checkpoint or incomplete/unavailable weather data (`safe = weatherComplete && !hasNoTravel`).
 - Computes distance-weighted `averageRisk` and `severeMiles` / `highMiles` / `moderateMiles` / `lowMiles` / `noTravelMiles` / `unavailableMiles` segment totals.
 - Ranks safe routes strictly by safety first, then duration.
 
-### 6. Interactive Leaflet Map, Heatmap & Forecast Timeline
+### 7. Interactive Leaflet Map, Heatmap & Forecast Timeline
 - Renders all three color-coded route polylines, risk-colored corridor segments, and checkpoint markers (`Low`, `Moderate`, `High`, `Severe`, `No Travel`, and `Unavailable`).
-- Overlays a dynamic `leaflet.heat` risk heatmap across the selected route (or all routes).
+- Overlays a dynamic `leaflet.heat` risk heatmap (`maxZoom: 4`, `minOpacity: 0.45`) across the selected route (or all routes).
 - Provides a **`0–48h` forecast slider** (with `0h`, `12h`, `24h`, `36h`, and `48h` quick-jump ticks) that updates map markers, corridor segments, heatmap intensity, route-weather averages, and the active checkpoint inspector.
 - Includes a responsive checkpoint details card displaying coordinates, forecast ETA, wind, rain, snow, risk badge, load-weight warnings, and distinct `Unavailable` weather notices.
 
@@ -48,8 +56,9 @@ SPOTTER AI helps dispatchers and drivers choose safer routes by comparing three 
 | **Mapping & Visualization** | Leaflet `1.9.4`, React Leaflet `4.2.1`, `leaflet.heat` `0.2.0` |
 | **Frontend Testing** | Vitest `5.1.2`, `@testing-library/react` `16.3.3`, `jsdom` `29.1.1` |
 | **Backend** | Python `3.12+` (verified `3.12.8`), Django `>=5.1,<5.2` (verified `5.1.15`) |
-| **API & HTTP** | Django REST Framework `>=3.15,<3.16` (`3.15.2`), `django-cors-headers` `>=4.6,<5` (`4.9.0`), `requests` `>=2.32,<3` (`2.34.2`) |
-| **External Providers** | OpenStreetMap Nominatim (geocoding), OSRM (driving routes), Open-Meteo (hourly weather) |
+| **API & Auth** | Django REST Framework `>=3.15,<3.16` (`3.15.2`, `authtoken`), `django-cors-headers` `>=4.6,<5` (`4.9.0`), `requests` `>=2.32,<3` (`2.34.2`) |
+| **Production Serving** | Gunicorn `>=23.0,<24` (`23.0.0`), WhiteNoise `>=6.8,<7` (`6.12.0`), Render + Vercel |
+| **External Providers** | OpenStreetMap Nominatim (geocoding), OSRM (driving routes), Open-Meteo (primary weather), MET Norway (fallback weather) |
 
 ---
 
@@ -59,36 +68,47 @@ SPOTTER AI helps dispatchers and drivers choose safer routes by comparing three 
 spotter-ai/
 ├── backend/
 │   ├── api/
-│   │   ├── apps.py          # Django app configuration
-│   │   ├── coordinates.py   # GeoJSON [longitude, latitude] validation
-│   │   ├── risk.py          # Hazard thresholds, load rules, route summary & recommendation
-│   │   ├── routing.py       # Cached Nominatim geocoding & 3-route OSRM lookup
-│   │   ├── tests.py         # 38 backend unit, boundary, and API tests
-│   │   ├── views.py         # Haversine distance, sampling & POST /api/routes/ view
-│   │   └── weather.py       # Open-Meteo batch fetching, unit conversion & 48h forecast
+│   │   ├── migrations/
+│   │   │   ├── __init__.py
+│   │   │   └── 0001_initial.py  # SavedTrip model migration
+│   │   ├── __init__.py
+│   │   ├── apps.py              # Django app configuration
+│   │   ├── coordinates.py       # GeoJSON [longitude, latitude] validation
+│   │   ├── models.py            # SavedTrip model for user-scoped trip history
+│   │   ├── risk.py              # Hazard thresholds, load rules, route summary & recommendation
+│   │   ├── routing.py           # Cached Nominatim geocoding & 3-route OSRM lookup
+│   │   ├── tests.py             # 45 backend unit, auth, scenario, and API tests
+│   │   ├── views.py             # Auth, SavedTrips, HealthCheck & POST /api/routes/ views
+│   │   └── weather.py           # Open-Meteo batch fetching, MET Norway fallback & 48h forecast
 │   ├── spotter/
-│   │   ├── settings.py      # Django & DRF settings, environment configuration
-│   │   ├── urls.py          # URL routing (/api/routes/, /admin/)
-│   │   └── wsgi.py          # WSGI entry point
+│   │   ├── __init__.py
+│   │   ├── settings.py          # Django, DRF TokenAuth, CORS & production settings
+│   │   ├── urls.py              # URL routing (/api/auth/*, /api/trips/*, /api/routes/, /api/health/)
+│   │   └── wsgi.py              # WSGI entry point
+│   ├── Image/                   # Application screenshots referenced in README
+│   ├── .python-version          # Python 3.12.8 for Render
 │   ├── manage.py
+│   ├── Procfile                 # Gunicorn web process command
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
-│   │   ├── App.tsx          # Dashboard layout, form, route cards, Leaflet map & HUD
-│   │   ├── App.test.tsx     # Frontend component, risk-state & slider tests
-│   │   ├── leaflet-setup.ts # Exposes window.L for leaflet.heat ESM compatibility
-│   │   ├── main.tsx         # React entry point
-│   │   ├── styles.css       # Design tokens, map HUD & responsive breakpoints
-│   │   ├── types.ts         # Shared TypeScript API & UI interfaces
-│   │   ├── vite-env.d.ts    # Vite & react-leaflet CircleMarker prop augmentation
-│   │   ├── weather.ts       # Forecast offset lookup, formatting & load warning helpers
-│   │   └── weather.test.ts  # Forecast helper & load-warning unit tests
+│   │   ├── App.tsx              # Auth gate, left nav rail, planner, trips, rules, map & HUD
+│   │   ├── App.test.tsx         # Frontend auth, nav-rail, risk-state & slider tests
+│   │   ├── leaflet-setup.ts     # Exposes window.L for leaflet.heat ESM compatibility
+│   │   ├── main.tsx             # React entry point
+│   │   ├── styles.css           # Commercial trucking design tokens, HUD & responsive breakpoints
+│   │   ├── types.ts             # Shared TypeScript API, auth, trip & UI interfaces
+│   │   ├── vite-env.d.ts        # Vite & react-leaflet CircleMarker prop augmentation
+│   │   ├── weather.ts           # Forecast offset lookup, formatting & load warning helpers
+│   │   └── weather.test.ts      # Forecast helper & load-warning unit tests
 │   ├── index.html
 │   ├── package.json
 │   ├── package-lock.json
 │   ├── tsconfig.json
-│   └── vite.config.ts       # Vite dev server proxy (/api -> http://localhost:8000) & Vitest config
+│   ├── vercel.json              # Vercel Vite build & SPA rewrite config
+│   └── vite.config.ts           # Vite dev server proxy (/api -> http://localhost:8000) & Vitest config
 ├── .gitignore
+├── render.yaml                  # Render Blueprint for Django backend
 └── README.md
 ```
 
@@ -167,7 +187,7 @@ python backend/manage.py migrate
 python backend/manage.py runserver
 ```
 
-> **Note:** `migrate` initializes the local SQLite database (`backend/db.sqlite3`) for Django's built-in admin, auth, and session apps. Route calculation and geocoding/weather caching use Django's in-memory cache (`LocMemCache`) without persisting user trips.
+> **Note:** `migrate` initializes the local SQLite database (`backend/db.sqlite3`) for users, authentication tokens (`authtoken`), and saved trips (`SavedTrip`). Geocoding and weather forecasts are cached in Django's in-memory cache (`LocMemCache`).
 
 The backend API listens at `http://127.0.0.1:8000`.
 
@@ -181,11 +201,11 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173` in your browser. Vite proxies `/api/*` requests to `http://localhost:8000` (configured in `frontend/vite.config.ts`).
+Open `http://localhost:5173` in your browser, click **Create account** to register a driver/dispatcher account, and sign in to access the dashboard. Vite proxies `/api/*` requests to `http://localhost:8000` (configured in `frontend/vite.config.ts`).
 
 ---
 
-## Environment Variables
+## Environment Variables & Deployment
 
 Default public providers require no API keys. For production or custom deployments, configure:
 
@@ -193,18 +213,49 @@ Default public providers require no API keys. For production or custom deploymen
 | --- | --- | --- | --- |
 | `DJANGO_SECRET_KEY` | Backend | `"development-only-secret-key"` | Django cryptographic secret key |
 | `DJANGO_DEBUG` | Backend | `"1"` | `"1"` for debug mode, `"0"` for production |
+| `DJANGO_ALLOWED_HOSTS` | Backend | `"localhost,127.0.0.1"` | Comma-separated allowed hostnames (`RENDER_EXTERNAL_HOSTNAME` is added automatically on Render) |
+| `CORS_ALLOWED_ORIGINS` | Backend | `"http://localhost:5173"` | Comma-separated frontend origins allowed for CORS (no trailing slash) |
 | `OPEN_METEO_URL` | Backend | `"https://api.open-meteo.com/v1/forecast"` | Custom or self-hosted Open-Meteo forecast endpoint |
+| `MET_NO_URL` | Backend | `"https://api.met.no/weatherapi/locationforecast/2.0/compact"` | Fallback weather forecast endpoint when Open-Meteo fails |
 | `VITE_API_BASE_URL` | Frontend | `""` (uses Vite `/api` proxy) | Backend origin URL when frontend and backend are hosted separately |
 
-**Production notes:** Set a strong `DJANGO_SECRET_KEY`, set `DJANGO_DEBUG=0`, restrict `ALLOWED_HOSTS` and `CORS_ALLOW_ALL_ORIGINS` in `backend/spotter/settings.py`, and use usage-compliant hosted routing/weather providers.
+### Deploying to Render (Backend) + Vercel (Frontend)
+
+1. **Render (Django Backend)**: Deploy using [render.yaml](file:///e:/SPOTTER%20AI/render.yaml) (Blueprint) or a Python Web Service with Root Directory `backend`, build command `pip install -r requirements.txt && python manage.py collectstatic --noinput && python manage.py migrate`, start command `gunicorn spotter.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --timeout 120`, and health check `/api/health/`.
+2. **Vercel (React Frontend)**: Import the repository with Root Directory `frontend` ([frontend/vercel.json](file:///e:/SPOTTER%20AI/frontend/vercel.json) is included) and set `VITE_API_BASE_URL` to your Render service URL.
+3. **Connect CORS**: On Render, set `CORS_ALLOWED_ORIGINS` to your deployed Vercel URL (no trailing slash).
 
 ### Public API Limitations
-- Public **Nominatim**, **OSRM**, and **Open-Meteo** endpoints enforce rate limits and usage policies.
-- If Open-Meteo returns an error or HTTP `429` (rate limit exceeded), affected checkpoints are marked `Unavailable`, `weatherComplete` becomes `false`, and unsafe/incomplete routes are never recommended.
+- Public **Nominatim**, **OSRM**, **Open-Meteo**, and **MET Norway** endpoints enforce rate limits and usage policies.
+- If Open-Meteo returns an error or HTTP `429`, the backend automatically retries with MET Norway. If both fail, affected checkpoints remain `Unavailable`, `weatherComplete` becomes `false`, and unsafe/incomplete routes are never recommended.
 
 ---
 
 ## API Reference
+
+All protected endpoints (`/api/routes/`, `/api/trips/`, `/api/auth/me/`, `/api/auth/logout/`) require header:
+
+```http
+Authorization: Token <your-auth-token>
+```
+
+### Health & Authentication Endpoints
+
+| Method & Path | Auth | Description |
+| --- | :---: | --- |
+| `GET /` & `GET /api/health/` | Public | Returns `200 {"status": "ok"}` for Render/uptime checks |
+| `POST /api/auth/register/` | Public | Registers user (`username`, `password`, optional `email`, `name`) → `201 { token, user }` |
+| `POST /api/auth/login/` | Public | Signs in by `username` or `email` + `password` → `200 { token, user }` |
+| `GET /api/auth/me/` | Token | Returns current user `{ user }` or `401` |
+| `POST /api/auth/logout/` | Token | Revokes current user's token → `200 {"status": "logged out"}` |
+
+### Saved Trips Endpoints
+
+| Method & Path | Auth | Description |
+| --- | :---: | --- |
+| `GET /api/trips/` | Token | Lists up to 25 most recent `SavedTrip` records for the signed-in user |
+| `POST /api/trips/` | Token | Saves a planned corridor summary (`origin`, `destination`, `departure`, `loadWeight`, `intervalMiles`, `recommendedRouteId`, `recommendedRouteName`, `distanceMiles`, `durationMinutes`, `safe`) |
+| `DELETE /api/trips/<id>/` | Token | Deletes a saved trip owned by the signed-in user (`404` otherwise) |
 
 ### `POST /api/routes/`
 
@@ -302,6 +353,7 @@ Geocodes origin and destination, retrieves three distinct driving routes, sample
 | --- | --- |
 | `200 OK` | Three routes analyzed and returned with risk summaries |
 | `400 Bad Request` | Invalid input payload or unrecognized origin/destination place name |
+| `401 Unauthorized` | Missing or invalid `Authorization: Token <token>` header |
 | `502 Bad Gateway` | Mapping/routing provider unavailable, invalid geometry, or fewer than 3 distinct routes returned |
 
 ---
@@ -331,12 +383,12 @@ npm run build
 | Check | Command | Verified Result |
 | --- | --- | --- |
 | **Django system check** | `manage.py check` | **0 issues** |
-| **Backend automated tests** | `manage.py test api --verbosity 2` | **38/38 passed** |
-| **Frontend automated tests** | `npm test` (`vitest run`) | **6/6 passed** (`2` test files) |
+| **Backend automated tests** | `manage.py test api --verbosity 2` | **45/45 passed** |
+| **Frontend automated tests** | `npm test` (`vitest run`) | **8/8 passed** (`2` test files) |
 | **TypeScript + production build** | `npm run build` (`tsc -b && vite build`) | **Passed** (`75` modules transformed) |
-| **Total automated tests** | Backend + Frontend | **44/44 passed** |
+| **Total automated tests** | Backend + Frontend | **53/53 passed** |
 
-> Backend API tests and frontend component tests use mocked provider payloads (`geocode`, `route_geometry`, `fetch_weather_series`, `fetch`) so threshold, load-rule, unavailable-weather, and slider behavior are verified deterministically offline.
+> Backend API tests and frontend component tests use mocked provider payloads (`geocode`, `route_geometry`, `fetch_weather_series`, `fetch`) so auth, trip persistence, threshold, load-rule, unavailable-weather, and slider behavior are verified deterministically offline.
 
 ---
 
@@ -362,7 +414,8 @@ npm run build
 
 ## Troubleshooting
 
-- **Frontend cannot reach `/api/routes/`**: Confirm Django is running on `http://127.0.0.1:8000` and Vite is running on `http://localhost:5173` (or set `VITE_API_BASE_URL` if serving separately).
-- **Open-Meteo returns HTTP `429` or unavailable weather**: Public Open-Meteo limits request volume per IP. Wait for the quota window to reset or set `OPEN_METEO_URL` to a hosted instance. Unavailable segments are intentionally marked unsafe (`weatherComplete: false`).
+- **Frontend cannot reach `/api/routes/`**: Confirm Django is running on `http://127.0.0.1:8000` and Vite is running on `http://localhost:5173` (or set `VITE_API_BASE_URL` in Vercel and `CORS_ALLOWED_ORIGINS` on Render).
+- **`401 Unauthorized` on route search**: Sign in again via the Login Gate (`POST /api/auth/login/`), or ensure `python backend/manage.py migrate` has been run so the `authtoken` tables exist.
+- **Open-Meteo returns HTTP `429` or unavailable weather**: The backend automatically falls back to MET Norway (`api.met.no`). If both providers fail, affected checkpoints remain `Unavailable` (`weatherComplete: false`) so unsafe routes are never recommended.
 - **`Found 0 test(s)` when running `manage.py test` from root**: Pass `api` (`python backend/manage.py test api`) or `cd backend` first before running `python manage.py test`.
 - **Stale UI assets after edits**: Restart `npm run dev` and perform a hard refresh (`Ctrl + Shift + R` / `Cmd + Shift + R`).
