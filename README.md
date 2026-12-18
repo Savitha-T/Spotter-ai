@@ -77,7 +77,7 @@ spotter-ai/
 │   │   ├── models.py            # SavedTrip model for user-scoped trip history
 │   │   ├── risk.py              # Hazard thresholds, load rules, route summary & recommendation
 │   │   ├── routing.py           # Cached Nominatim geocoding & 3-route OSRM lookup
-│   │   ├── tests.py             # 45 backend unit, auth, scenario, and API tests
+│   │   ├── tests.py             # 50 backend unit, auth, scenario, and API tests
 │   │   ├── views.py             # Auth, SavedTrips, HealthCheck & POST /api/routes/ views
 │   │   └── weather.py           # Open-Meteo batch fetching, MET Norway fallback & 48h forecast
 │   ├── spotter/
@@ -383,10 +383,10 @@ npm run build
 | Check | Command | Verified Result |
 | --- | --- | --- |
 | **Django system check** | `manage.py check` | **0 issues** |
-| **Backend automated tests** | `manage.py test api --verbosity 2` | **45/45 passed** |
+| **Backend automated tests** | `manage.py test api --verbosity 2` | **50/50 passed** |
 | **Frontend automated tests** | `npm test` (`vitest run`) | **8/8 passed** (`2` test files) |
 | **TypeScript + production build** | `npm run build` (`tsc -b && vite build`) | **Passed** (`75` modules transformed) |
-| **Total automated tests** | Backend + Frontend | **53/53 passed** |
+| **Total automated tests** | Backend + Frontend | **58/58 passed** |
 
 > Backend API tests and frontend component tests use mocked provider payloads (`geocode`, `route_geometry`, `fetch_weather_series`, `fetch`) so auth, trip persistence, threshold, load-rule, unavailable-weather, and slider behavior are verified deterministically offline.
 
@@ -394,21 +394,33 @@ npm run build
 
 ## Application Screenshots
 
-### 1. Trip Planning Dashboard
+### 1. SPOTTER AI – Login & User Authentication
 
-![Trip Planning Dashboard](backend/Image/image1.png)
+![SPOTTER AI – Login & User Authentication](backend/Image/image1.png)
 
-### 2. Trip Parameters and Route Search Interface
+### 2. Interactive Dashboard – Weather-Aware Route Planner
 
-![Trip Parameters and Route Search Interface](backend/Image/image2.png)
+![Interactive Dashboard – Weather-Aware Route Planner](backend/Image/image2.png)
 
-### 3. Route Comparison and Weather Heatmap
+### 3. Three Alternative Routes – Intelligent Route Comparison
 
-![Route Comparison and Weather Heatmap](backend/Image/image3.png)
+![Three Alternative Routes – Intelligent Route Comparison](backend/Image/image3.png)
 
-### 4. Checkpoint Weather Details and Risk Assessment
+### 4. Route Risk Analysis – Safest Route Recommendation
 
-![Checkpoint Weather Details and Risk Assessment](backend/Image/image4.png)
+![Route Risk Analysis – Safest Route Recommendation](backend/Image/image4.png)
+
+### 5. Saved Trips – Manage & Recheck Your Routes
+
+![Saved Trips – Manage & Recheck Your Routes](backend/Image/image5.png)
+
+### 6. Weather Risk Rules – Safety Thresholds & Truck Load Restrictions
+
+![Weather Risk Rules – Safety Thresholds & Truck Load Restrictions](backend/Image/image6.png)
+
+### 7. Real-Time Weather Checkpoints – 48-Hour Forecast & Risk Monitoring
+
+![Real-Time Weather Checkpoints – 48-Hour Forecast & Risk Monitoring](backend/Image/image7.png)
 
 ---
 
