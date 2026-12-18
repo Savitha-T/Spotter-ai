@@ -4,18 +4,32 @@ import math
 from datetime import datetime, timedelta, timezone
 
 import requests
+from django.contrib.auth import authenticate, get_user_model
+from rest_framework.authtoken.models import Token
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .coordinates import validate_geojson_coordinate
+from .models import SavedTrip
 from .risk import recommend_route, summarize_route
 from .routing import geocode, route_geometry
 from .weather import checkpoint_forecast, fetch_weather_series
 
 
 logger = logging.getLogger(__name__)
+User = get_user_model()
 VALID_INTERVALS = {10, 25, 50}
 EARTH_RADIUS_MILES = 3958.7613
+
+
+def _serialize_user(user):
+    return {
+        "id": user.id,
+        "username": user.username,
+        "email": user.email,
+        "name": user.get_full_name() or user.username,
+    }
 
 
 def haversine_miles(a, b):
@@ -123,8 +137,127 @@ def _read_request(data):
 
 
 class HealthCheckView(APIView):
+    permission_classes = [AllowAny]
+
     def get(self, request):
         return Response({"status": "ok"})
+
+
+class RegisterView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        if not isinstance(request.data, Mapping):
+            return Response({"error": "Request body must be a JSON object."}, status=400)
+        username = str(request.data.get("username") or "").strip()
+        password = request.data.get("password")
+        email = str(request.data.get("email") or "").strip()
+        name = str(request.data.get("name") or "").strip()
+
+        if len(username) < 3 or len(username) > 150 or " " in username:
+            return Response(
+                {"error": "Username must be 3–150 characters with no spaces."},
+                status=400,
+            )
+        if not isinstance(password, str) or len(password) < 6:
+            return Response(
+                {"error": "Password must be at least 6 characters long."},
+                status=400,
+            )
+        if User.objects.filter(username__iexact=username).exists():
+            return Response({"error": "That username is already registered."}, status=400)
+        if email and User.objects.filter(email__iexact=email).exists():
+            return Response({"error": "That email is already registered."}, status=400)
+
+        user = User.objects.create_user(
+            username=username,
+            email=email,
+            password=password,
+            first_name=name[:150],
+        )
+        token, _ = Token.objects.get_or_create(user=user)
+        return Response({"token": token.key, "user": _serialize_user(user)}, status=201)
+
+
+class LoginView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        if not isinstance(request.data, Mapping):
+            return Response({"error": "Request body must be a JSON object."}, status=400)
+        identifier = str(request.data.get("username") or "").strip()
+        password = request.data.get("password")
+        if not identifier or not isinstance(password, str) or not password:
+            return Response({"error": "Enter your username and password."}, status=400)
+
+        username = identifier
+        if "@" in identifier:
+            matched = User.objects.filter(email__iexact=identifier).first()
+            if matched:
+                username = matched.username
+
+        user = authenticate(username=username, password=password)
+        if user is None:
+            return Response({"error": "Invalid username or password."}, status=401)
+
+        token, _ = Token.objects.get_or_create(user=user)
+        return Response({"token": token.key, "user": _serialize_user(user)})
+
+
+class LogoutView(APIView):
+    def post(self, request):
+        Token.objects.filter(user=request.user).delete()
+        return Response({"status": "logged out"})
+
+
+class CurrentUserView(APIView):
+    def get(self, request):
+        return Response({"user": _serialize_user(request.user)})
+
+
+class SavedTripListCreateView(APIView):
+    def get(self, request):
+        trips = SavedTrip.objects.filter(user=request.user)[:25]
+        return Response({"trips": [trip.to_dict() for trip in trips]})
+
+    def post(self, request):
+        try:
+            origin, destination, departure, load_weight, interval = _read_request(request.data)
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=400)
+
+        rec_id = request.data.get("recommendedRouteId")
+        rec_name = str(request.data.get("recommendedRouteName") or "")[:64]
+        distance = request.data.get("distanceMiles")
+        duration = request.data.get("durationMinutes")
+        try:
+            distance_val = float(distance) if distance is not None else None
+            duration_val = float(duration) if duration is not None else None
+        except (TypeError, ValueError):
+            return Response({"error": "Invalid route summary metrics."}, status=400)
+
+        trip = SavedTrip.objects.create(
+            user=request.user,
+            origin=origin,
+            destination=destination,
+            departure=departure,
+            load_weight=load_weight,
+            interval_miles=interval,
+            recommended_route_id=str(rec_id)[:32] if rec_id else None,
+            recommended_route_name=rec_name,
+            distance_miles=distance_val,
+            duration_minutes=duration_val,
+            safe=bool(request.data.get("safe", False)),
+        )
+        return Response({"trip": trip.to_dict()}, status=201)
+
+
+class SavedTripDetailView(APIView):
+    def delete(self, request, trip_id):
+        deleted, _ = SavedTrip.objects.filter(id=trip_id, user=request.user).delete()
+        if not deleted:
+            return Response({"error": "Saved trip not found."}, status=404)
+        return Response({"deleted": True})
 
 
 class PlanRouteView(APIView):

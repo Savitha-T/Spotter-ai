@@ -5,10 +5,11 @@ from unittest.mock import patch
 
 import requests
 
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.core.cache.backends.base import CacheKeyWarning
-from django.test import SimpleTestCase
-from rest_framework.test import APIRequestFactory
+from django.test import SimpleTestCase, TestCase
+from rest_framework.test import APIRequestFactory, force_authenticate
 
 from api.risk import recommend_route, risk_for_weather, summarize_route
 from api.routing import _geocode_cache_key, geocode, route_geometry
@@ -457,7 +458,11 @@ class RouteRiskTests(SimpleTestCase):
         self.assertEqual(recommend_route(routes), "best")
 
 
-class RouteApiTests(SimpleTestCase):
+class RouteApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = get_user_model().objects.create_user(username="driver1", password="password123")
+
     def test_api_contract_includes_three_routes_checkpoint_forecasts_and_summary(self):
         route = lambda middle_lat: {
             "geometry": {"coordinates": [[-87.6, 41.8], [-87.1, middle_lat], [-86.6, 41.8]]},
@@ -471,6 +476,7 @@ class RouteApiTests(SimpleTestCase):
             "loadWeight": 30000,
             "intervalMiles": 25,
         }, format="json")
+        force_authenticate(request, user=self.user)
         with (
             patch("api.views.geocode", side_effect=[[-87.6, 41.8], [-83.0, 42.3]]),
             patch("api.views.route_geometry", return_value=[route(41.9), route(42.0), route(42.1)]),
@@ -527,6 +533,7 @@ class RouteApiTests(SimpleTestCase):
             "loadWeight": 35000,
             "intervalMiles": 50,
         }, format="json")
+        force_authenticate(request, user=self.user)
         with (
             patch("api.views.geocode", side_effect=[[-87.6, 41.8], [-83.0, 42.3]]),
             patch("api.views.route_geometry", return_value=[r1, r2, r3]),
@@ -555,6 +562,7 @@ class RouteApiTests(SimpleTestCase):
             "loadWeight": 30000,
             "intervalMiles": 15,
         }, format="json")
+        force_authenticate(request, user=self.user)
         with patch("api.views.geocode") as geocode_mock:
             response = PlanRouteView.as_view()(request)
         self.assertEqual(response.status_code, 400)
@@ -572,6 +580,7 @@ class RouteApiTests(SimpleTestCase):
             "loadWeight": 30000,
             "intervalMiles": 25,
         }, format="json")
+        force_authenticate(request, user=self.user)
         with (
             patch("api.views.geocode", side_effect=[[-87.6, 41.8], [-83.0, 42.3]]),
             patch("api.views.route_geometry", return_value=[route, route, route]),
@@ -629,7 +638,11 @@ class RoutingCacheTests(SimpleTestCase):
         self.assertEqual(len(routes), 3)
 
 
-class DangerousWeatherScenarioTests(SimpleTestCase):
+class DangerousWeatherScenarioTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = get_user_model().objects.create_user(username="driver2", password="password123")
+
     def _mock_route(self, lat, duration):
         return {
             "geometry": {"coordinates": [[-87.6, lat], [-86.6, lat]]},
@@ -637,13 +650,15 @@ class DangerousWeatherScenarioTests(SimpleTestCase):
         }
 
     def _post_route_request(self, load_weight=35000):
-        return APIRequestFactory().post("/api/routes/", {
+        request = APIRequestFactory().post("/api/routes/", {
             "origin": "Chicago, IL",
             "destination": "Detroit, MI",
             "departure": "2026-12-15T12:00:00Z",
             "loadWeight": load_weight,
             "intervalMiles": 50,
         }, format="json")
+        force_authenticate(request, user=self.user)
+        return request
 
     def test_wind_dangerous_scenarios(self):
         cases = [
@@ -801,3 +816,99 @@ class DangerousWeatherScenarioTests(SimpleTestCase):
         for route in response.data["routes"]:
             self.assertTrue(route["hasNoTravel"])
             self.assertFalse(route["safe"])
+
+
+class AuthAndTripsTests(TestCase):
+    def test_route_and_trip_endpoints_require_authentication(self):
+        route_resp = self.client.post("/api/routes/", {}, content_type="application/json", HTTP_HOST="localhost")
+        trips_resp = self.client.get("/api/trips/", HTTP_HOST="localhost")
+        me_resp = self.client.get("/api/auth/me/", HTTP_HOST="localhost")
+        self.assertEqual(route_resp.status_code, 401)
+        self.assertEqual(trips_resp.status_code, 401)
+        self.assertEqual(me_resp.status_code, 401)
+
+    def test_register_login_me_and_logout_flow(self):
+        reg = self.client.post(
+            "/api/auth/register/",
+            {"username": "trucker01", "email": "trucker01@example.com", "password": "secret123", "name": "Sam"},
+            content_type="application/json",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(reg.status_code, 201)
+        token = reg.json()["token"]
+        self.assertEqual(reg.json()["user"]["username"], "trucker01")
+        self.assertEqual(reg.json()["user"]["name"], "Sam")
+
+        me = self.client.get("/api/auth/me/", HTTP_AUTHORIZATION=f"Token {token}", HTTP_HOST="localhost")
+        self.assertEqual(me.status_code, 200)
+        self.assertEqual(me.json()["user"]["username"], "trucker01")
+
+        bad_login = self.client.post(
+            "/api/auth/login/",
+            {"username": "trucker01", "password": "wrong"},
+            content_type="application/json",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(bad_login.status_code, 401)
+
+        logout = self.client.post("/api/auth/logout/", HTTP_AUTHORIZATION=f"Token {token}", HTTP_HOST="localhost")
+        self.assertEqual(logout.status_code, 200)
+
+        after_logout = self.client.get("/api/auth/me/", HTTP_AUTHORIZATION=f"Token {token}", HTTP_HOST="localhost")
+        self.assertEqual(after_logout.status_code, 401)
+
+        email_login = self.client.post(
+            "/api/auth/login/",
+            {"username": "trucker01@example.com", "password": "secret123"},
+            content_type="application/json",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(email_login.status_code, 200)
+        self.assertIn("token", email_login.json())
+
+    def test_saved_trips_are_scoped_to_authenticated_user(self):
+        u1 = get_user_model().objects.create_user(username="u1", password="password123")
+        u2 = get_user_model().objects.create_user(username="u2", password="password123")
+        t1 = self.client.post(
+            "/api/auth/login/",
+            {"username": "u1", "password": "password123"},
+            content_type="application/json",
+            HTTP_HOST="localhost",
+        ).json()["token"]
+        t2 = self.client.post(
+            "/api/auth/login/",
+            {"username": "u2", "password": "password123"},
+            content_type="application/json",
+            HTTP_HOST="localhost",
+        ).json()["token"]
+
+        created = self.client.post(
+            "/api/trips/",
+            {
+                "origin": "Chicago, IL",
+                "destination": "Detroit, MI",
+                "departure": "2026-12-18T12:00:00Z",
+                "loadWeight": 35000,
+                "intervalMiles": 25,
+                "recommendedRouteId": "route-1",
+                "recommendedRouteName": "Route Option 1",
+                "distanceMiles": 281.0,
+                "durationMinutes": 265.0,
+                "safe": True,
+            },
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Token {t1}",
+            HTTP_HOST="localhost",
+        )
+        self.assertEqual(created.status_code, 201)
+        trip_id = created.json()["trip"]["id"]
+
+        u2_list = self.client.get("/api/trips/", HTTP_AUTHORIZATION=f"Token {t2}", HTTP_HOST="localhost")
+        self.assertEqual(u2_list.json()["trips"], [])
+        u2_del = self.client.delete(f"/api/trips/{trip_id}/", HTTP_AUTHORIZATION=f"Token {t2}", HTTP_HOST="localhost")
+        self.assertEqual(u2_del.status_code, 404)
+
+        u1_list = self.client.get("/api/trips/", HTTP_AUTHORIZATION=f"Token {t1}", HTTP_HOST="localhost")
+        self.assertEqual(len(u1_list.json()["trips"]), 1)
+        u1_del = self.client.delete(f"/api/trips/{trip_id}/", HTTP_AUTHORIZATION=f"Token {t1}", HTTP_HOST="localhost")
+        self.assertEqual(u1_del.status_code, 200)

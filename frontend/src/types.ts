@@ -56,3 +56,32 @@ export interface RouteResponse {
   weatherProvider: string;
   weatherHazardCombination: string;
 }
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  email: string;
+  name: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
+}
+
+export interface SavedTrip {
+  id: number;
+  origin: string;
+  destination: string;
+  departure: string;
+  loadWeight: number;
+  intervalMiles: number;
+  recommendedRouteId: string | null;
+  recommendedRouteName: string;
+  distanceMiles: number | null;
+  durationMinutes: number | null;
+  safe: boolean;
+  createdAt: string;
+}
+
+export type SidebarTab = "planner" | "trips" | "rules" | "account";

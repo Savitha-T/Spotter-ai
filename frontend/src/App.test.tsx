@@ -1,5 +1,5 @@
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import L from "leaflet";
 import type { CheckpointForecast, RouteOption, RouteResponse } from "./types";
@@ -131,21 +131,103 @@ const responseData: RouteResponse = {
   ],
 };
 
+const testUser = { id: 1, username: "driver01", email: "driver01@fleet.com", name: "Alex Rivera" };
+
+function mockApiFetch(options: {
+  routesResponse?: { ok: boolean; status?: number; body: unknown };
+  trips?: Array<Record<string, unknown>>;
+} = {}) {
+  const routesResp = options.routesResponse ?? { ok: true, status: 200, body: responseData };
+  let savedTrips = [...(options.trips ?? [])];
+
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method ?? "GET").toUpperCase();
+
+    if (url.endsWith("/api/auth/me/")) {
+      return { ok: true, status: 200, json: async () => ({ user: testUser }) };
+    }
+    if (url.endsWith("/api/auth/login/") || url.endsWith("/api/auth/register/")) {
+      return { ok: true, status: 200, json: async () => ({ token: "test-token", user: testUser }) };
+    }
+    if (url.endsWith("/api/auth/logout/")) {
+      return { ok: true, status: 200, json: async () => ({ status: "logged out" }) };
+    }
+    if (url.endsWith("/api/trips/") && method === "GET") {
+      return { ok: true, status: 200, json: async () => ({ trips: savedTrips }) };
+    }
+    if (url.endsWith("/api/trips/") && method === "POST") {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      const created = { id: 101, createdAt: "2026-12-18T10:00:00Z", ...body };
+      savedTrips = [created, ...savedTrips];
+      return { ok: true, status: 201, json: async () => ({ trip: created }) };
+    }
+    if (url.includes("/api/trips/") && method === "DELETE") {
+      return { ok: true, status: 200, json: async () => ({ deleted: true }) };
+    }
+    return {
+      ok: routesResp.ok,
+      status: routesResp.status ?? (routesResp.ok ? 200 : 500),
+      json: async () => routesResp.body,
+    };
+  });
+}
+
 describe("route dashboard interactions", () => {
   afterEach(() => {
     cleanup();
+    localStorage.clear();
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => responseData,
-    }));
+    localStorage.setItem("spotter_auth_token", "test-token");
+    vi.stubGlobal("fetch", mockApiFetch());
+  });
+
+  it("requires login before showing the dashboard and signs in cleanly", async () => {
+    localStorage.clear();
+    render(<App />);
+    expect(screen.getByText("Dispatcher & driver sign in")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Find safest routes" })).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Username or email"), { target: { value: "driver01" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "secret123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByRole("button", { name: "Find safest routes" })).toBeTruthy();
+    expect(screen.getByText("Alex Rivera")).toBeTruthy();
+  });
+
+  it("switches left navigation rail tabs, saves a trip, views risk rules, and signs out", async () => {
+    render(<App />);
+    await screen.findByRole("button", { name: "Find safest routes" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Find safest routes" }));
+    await waitFor(() => expect(screen.getByText("Route risk comparison")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Save trip to history" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Saved to trip history" })).toBeTruthy());
+
+    const nav = screen.getByRole("navigation", { name: "Primary navigation" });
+    fireEvent.click(within(nav).getByRole("button", { name: /Saved/ }));
+    expect(await screen.findByText("Load & check weather")).toBeTruthy();
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Risk Rules" }));
+    expect(screen.getByText("Base hazard thresholds")).toBeTruthy();
+    expect(screen.getByText("Truck load-weight overrides")).toBeTruthy();
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Account" }));
+    expect(screen.getByText("@driver01")).toBeTruthy();
+
+    const sidebar = screen.getByRole("complementary");
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("Dispatcher & driver sign in")).toBeTruthy();
   });
 
   it("shows loading, selects routes, opens checkpoint details, and updates with the forecast slider", async () => {
     render(<App />);
+    await screen.findByRole("button", { name: "Find safest routes" });
     fireEvent.click(screen.getByRole("button", { name: "Find safest routes" }));
     await waitFor(() => expect(screen.getByText("Route risk comparison")).toBeTruthy());
     expect(screen.getByText("Recommended", { selector: "span" })).toBeTruthy();
@@ -180,11 +262,11 @@ describe("route dashboard interactions", () => {
   });
 
   it("shows a clear API error instead of hiding a failed route lookup", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: false,
-      json: async () => ({ error: "Weather provider unavailable" }),
+    vi.stubGlobal("fetch", mockApiFetch({
+      routesResponse: { ok: false, status: 502, body: { error: "Weather provider unavailable" } },
     }));
     render(<App />);
+    await screen.findByRole("button", { name: "Find safest routes" });
     fireEvent.click(screen.getByRole("button", { name: "Find safest routes" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Weather provider unavailable");
   });
@@ -198,12 +280,12 @@ describe("route dashboard interactions", () => {
         route("route-3", "Route Option 3", "2026-12-15T12:00:00Z", "2026-12-15T14:30:00Z", 56),
       ],
     };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => riskResponse,
+    vi.stubGlobal("fetch", mockApiFetch({
+      routesResponse: { ok: true, body: riskResponse },
     }));
 
     render(<App />);
+    await screen.findByRole("button", { name: "Find safest routes" });
     fireEvent.click(screen.getByRole("button", { name: "Find safest routes" }));
     await waitFor(() => expect(screen.getByText("Route risk comparison")).toBeTruthy());
 
@@ -252,12 +334,12 @@ describe("route dashboard interactions", () => {
         }),
       ],
     };
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => unsafeResponse,
+    vi.stubGlobal("fetch", mockApiFetch({
+      routesResponse: { ok: true, body: unsafeResponse },
     }));
 
     render(<App />);
+    await screen.findByRole("button", { name: "Find safest routes" });
     fireEvent.click(screen.getByRole("button", { name: "Find safest routes" }));
     await waitFor(() => expect(screen.getByText("Route risk comparison")).toBeTruthy());
 
