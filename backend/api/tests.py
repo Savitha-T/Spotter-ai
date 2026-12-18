@@ -12,7 +12,7 @@ from django.test import SimpleTestCase, TestCase
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from api.risk import recommend_route, risk_for_weather, summarize_route
-from api.routing import _geocode_cache_key, geocode, route_geometry
+from api.routing import MappingProviderError, _geocode_cache_key, geocode, route_geometry
 from api.views import (
     HealthCheckView,
     PlanRouteView,
@@ -597,6 +597,52 @@ class RouteApiTests(TestCase):
         self.assertEqual(root_response.status_code, 200)
         self.assertEqual(root_response.json(), {"status": "ok"})
 
+    def test_api_returns_clean_502_when_geocoding_providers_return_non_json(self):
+        cache.clear()
+        html_response = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: (_ for _ in ()).throw(
+                requests.exceptions.JSONDecodeError("Expecting value", "\n<html>blocked</html>", 1)
+            ),
+        })()
+        request = APIRequestFactory().post("/api/routes/", {
+            "origin": "Chicago, IL",
+            "destination": "Detroit, MI",
+            "departure": "2026-12-15T12:00:00Z",
+            "loadWeight": 30000,
+            "intervalMiles": 25,
+        }, format="json")
+        force_authenticate(request, user=self.user)
+        with patch("api.routing.requests.get", return_value=html_response):
+            response = PlanRouteView.as_view()(request)
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("Expecting value", response.data["error"])
+        self.assertIn("temporarily unavailable", response.data["error"].lower())
+
+    def test_api_returns_clean_502_when_routing_provider_returns_non_json(self):
+        html_response = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: (_ for _ in ()).throw(
+                requests.exceptions.JSONDecodeError("Expecting value", "\n<html>error</html>", 1)
+            ),
+        })()
+        request = APIRequestFactory().post("/api/routes/", {
+            "origin": "Chicago, IL",
+            "destination": "Detroit, MI",
+            "departure": "2026-12-15T12:00:00Z",
+            "loadWeight": 30000,
+            "intervalMiles": 25,
+        }, format="json")
+        force_authenticate(request, user=self.user)
+        with (
+            patch("api.views.geocode", side_effect=[[-87.6, 41.8], [-83.0, 42.3]]),
+            patch("api.routing.requests.get", return_value=html_response),
+        ):
+            response = PlanRouteView.as_view()(request)
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("Expecting value", response.data["error"])
+        self.assertIn("temporarily unavailable", response.data["error"].lower())
+
 
 class RoutingCacheTests(SimpleTestCase):
     def test_geocode_cache_key_is_backend_compatible_for_long_queries(self):
@@ -636,6 +682,58 @@ class RoutingCacheTests(SimpleTestCase):
         with patch("api.routing.requests.get", side_effect=[good_one, bad_detour, good_two]):
             routes = route_geometry([-87.6, 41.8], [-83.0, 42.3])
         self.assertEqual(len(routes), 3)
+
+    def test_geocode_falls_back_to_photon_when_nominatim_returns_html(self):
+        cache.clear()
+        nominatim_html = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: (_ for _ in ()).throw(
+                requests.exceptions.JSONDecodeError("Expecting value", "\n<html>blocked</html>", 1)
+            ),
+        })()
+        photon_ok = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {
+                "features": [{"geometry": {"coordinates": [-87.6244, 41.8756]}}]
+            },
+        })()
+        with patch("api.routing.requests.get", side_effect=[nominatim_html, photon_ok]) as get_mock:
+            coords = geocode("Chicago, IL")
+        self.assertEqual(coords, [-87.6244, 41.8756])
+        self.assertEqual(get_mock.call_count, 2)
+
+    def test_geocode_raises_value_error_when_all_providers_return_empty_results(self):
+        cache.clear()
+        empty_nominatim = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: [],
+        })()
+        empty_photon = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {"features": []},
+        })()
+        empty_open_meteo = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: {"results": []},
+        })()
+        with patch(
+            "api.routing.requests.get",
+            side_effect=[empty_nominatim, empty_photon, empty_open_meteo],
+        ):
+            with self.assertRaisesRegex(ValueError, "Could not locate"):
+                geocode("NonexistentPlaceXYZ123")
+
+    def test_geocode_raises_provider_error_when_all_providers_return_non_json(self):
+        cache.clear()
+        html_response = type("Response", (), {
+            "raise_for_status": lambda self: None,
+            "json": lambda self: (_ for _ in ()).throw(
+                requests.exceptions.JSONDecodeError("Expecting value", "\n<html>blocked</html>", 1)
+            ),
+        })()
+        with patch("api.routing.requests.get", return_value=html_response):
+            with self.assertRaises(MappingProviderError):
+                geocode("Chicago, IL")
 
 
 class DangerousWeatherScenarioTests(TestCase):

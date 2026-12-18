@@ -270,25 +270,25 @@ class PlanRouteView(APIView):
         try:
             origin = geocode(origin_text)
             destination = geocode(destination_text)
-        except ValueError as exc:
-            return Response({"error": str(exc)}, status=400)
-        except requests.RequestException as exc:
+        except requests.RequestException:
             logger.exception("Geocoding provider request failed")
             return Response(
                 {"error": "A mapping provider is temporarily unavailable. Please try again."},
                 status=502,
             )
+        except ValueError as exc:
+            return Response({"error": str(exc)}, status=400)
         try:
             routes = route_geometry(origin, destination)
-        except ValueError as exc:
-            logger.exception("Routing provider returned invalid route data")
-            return Response({"error": str(exc)}, status=502)
-        except requests.RequestException as exc:
+        except requests.RequestException:
             logger.exception("Routing provider request failed")
             return Response(
                 {"error": "A mapping provider is temporarily unavailable. Please try again."},
                 status=502,
             )
+        except ValueError as exc:
+            logger.exception("Routing provider returned invalid route data")
+            return Response({"error": str(exc)}, status=502)
 
         if len(routes) != 3:
             logger.warning("Expected three distinct routes, received %s", len(routes))
